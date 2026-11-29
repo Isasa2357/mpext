@@ -248,3 +248,77 @@ class ReadMostlyRWLockTests(unittest.TestCase):
         self.assertTrue(done.wait(5))
         p.join(5)
         self.assertEqual(p.exitcode, 0)
+
+
+def hold_write_mostly(lock, write, started, entered, release):
+    if write:
+        # The parent keeps a reader or writer active until this probe fails.
+        if lock.write_lock().acquire(False):
+            lock.write_lock().release()
+            raise AssertionError("writer failed to observe the active holder")
+    started.set()
+    with (lock.write_lock() if write else lock.read_lock()):
+        entered.set()
+        if not release.wait(15):
+            raise TimeoutError("parent did not release worker")
+
+
+class WriteMostlyRWLockTests(unittest.TestCase):
+    def test_late_reader_joins_group_ahead_of_waiting_writer(self):
+        ctx = mp.get_context("spawn")
+        lock = mpext.WriteMostlyRWLock(ctx=ctx)
+
+        def start(write):
+            started, entered, release = (ctx.Event() for _ in range(3))
+            process = ctx.Process(target=hold_write_mostly, args=(lock, write, started, entered, release))
+            process.start()
+            self.addCleanup(stop_process, process)
+            self.assertTrue(started.wait(5))
+            return process, entered, release
+
+        with lock.read_lock():
+            writer, writing, release_writer = start(True)
+            reader, reading, release_reader = start(False)
+            self.assertTrue(reading.wait(5))
+        # The reader in the child will release the mutex acquired by the parent.
+        self.assertFalse(writing.wait(0.1))
+        release_reader.set()
+        self.assertTrue(writing.wait(5))
+        second_writer, second_writing, release_second = start(True)
+        late_reader, late_reading, release_late = start(False)
+        self.assertFalse(second_writing.wait(0.1))
+        self.assertFalse(late_reading.is_set())
+        release_writer.set()
+        release_late.set()
+        release_second.set()
+        for process in (reader, writer, second_writer, late_reader):
+            process.join(5)
+            self.assertEqual(process.exitcode, 0)
+
+    def test_exception_releases_lock(self):
+        ctx = mp.get_context("spawn")
+        lock = mpext.WriteMostlyRWLock(ctx=ctx)
+        done = ctx.Event()
+        process = ctx.Process(target=check_after_exception, args=(lock, done))
+        process.start()
+        self.addCleanup(stop_process, process)
+        self.assertTrue(done.wait(5))
+        process.join(5)
+        self.assertEqual(process.exitcode, 0)
+
+    def test_interrupted_first_reader(self):
+        lock = mpext.WriteMostlyRWLock()
+        acquire = lock._resource.acquire
+
+        def interrupted():
+            raise KeyboardInterrupt
+
+        lock._resource.acquire = interrupted
+        try:
+            with self.assertRaises(KeyboardInterrupt), lock.read_lock():
+                self.fail("reader entered after interrupted acquisition")
+        finally:
+            lock._resource.acquire = acquire
+        self.assertEqual(lock._readers.value, 0)
+        self.assertTrue(lock._reader_state.acquire(False))
+        lock._reader_state.release()

@@ -60,6 +60,18 @@ Use each lock once per critical section. Nesting acquisitions or upgrading
 from read to write can deadlock. Writers have no FIFO guarantee, and a
 continuous stream of writers can delay readers indefinitely.
 
+## WriteMostlyRWLock
+
+Use `WriteMostlyRWLock(ctx=ctx)` when most critical sections update the
+resource. Each `with lock.write_lock()` acquires one multiprocessing
+mutex. The first reader acquires the same mutex for its group and the
+last reader releases it. A separate mutex protects the reader count.
+Readers can join an active group while writers are waiting, so overlapping
+readers can delay writers indefinitely. The lock is non-reentrant.
+
+Create it in the parent with the workers' multiprocessing context and pass
+it to them at startup, just as for `ReadMostlyRWLock`.
+
 ## Shared values
 
 `IntValue` stores a signed 64-bit integer, `FloatValue` stores a

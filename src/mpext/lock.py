@@ -6,6 +6,41 @@ from operator import index
 from . import _slot_atomic as atomic
 
 
+class WriteMostlyRWLock:
+    """Process-shared lock optimized for writes using one exclusive mutex.
+
+    Readers share the mutex as a group. Readers may join an active group
+    while a writer waits, so overlapping readers can starve writers.
+    """
+
+    def __init__(self, *, ctx=None):
+        if ctx is None:
+            ctx = mp.get_context()
+        self._reader_state = ctx.Lock()
+        # The first and last reader may run in different processes.
+        self._resource = ctx.Lock()
+        self._readers = ctx.RawValue("q", 0)
+
+    @contextmanager
+    def read_lock(self):
+        """Hold the resource for the group from its first entry to its last exit."""
+        with self._reader_state:
+            if self._readers.value == 0:
+                self._resource.acquire()
+            self._readers.value += 1
+        try:
+            yield
+        finally:
+            with self._reader_state:
+                self._readers.value -= 1
+                if self._readers.value == 0:
+                    self._resource.release()
+
+    def write_lock(self):
+        """Return the resource mutex for use as an exclusive context manager."""
+        return self._resource
+
+
 class ReadMostlyRWLock:
     """Writer-preferring process-shared lock with counted native reader slots."""
 
