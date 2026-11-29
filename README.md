@@ -101,6 +101,15 @@ float on the first iteration. `IntValue` division keeps its integer storage.
 The integer `multiprocessing.Value("q")` division case uses `divmod` and
 stores the exact integer quotient, as direct `/=` produces a float.
 
+Run `python benchmarks/shared_operand_arithmetic.py -n 50001 -k 4 --repeats 5`
+to give all workers the same pair of shared values. Each update holds both
+locks while reading the operands and writing the result to the left operand.
+mpext uses a write lock on the left and a read lock on the right.
+`multiprocessing.Value` uses both default recursive locks. Each row measures
+one fixed acquisition order for both implementations. The benchmark assigns
+the roles of the two mpext values using their existing order keys. It checks
+both operand values after each trial.
+
 Run `python benchmarks/profile_rwlock.py -k 4` to compare the write paths
 and measure time inside the lock. Use `-k 1` for the uncontended case.
 The first table reports uninstrumented median wall time for 50,001 operations.
