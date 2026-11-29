@@ -71,9 +71,9 @@ def wait_for_sleeping_readers(lock, count):
     raise AssertionError(f"{count} readers did not register")
 
 
-class RWLockTests(unittest.TestCase):
+class ReadMostlyRWLockTests(unittest.TestCase):
     def test_slot_collision_between_threads(self):
-        lock = mpext.RWLock(slots=1)
+        lock = mpext.ReadMostlyRWLock(slots=1)
         reading, finish, registered, writing = (threading.Event() for _ in range(4))
 
         def second_reader():
@@ -108,7 +108,7 @@ class RWLockTests(unittest.TestCase):
         writer_thread.join(5)
 
     def test_interrupted_slot_drain_restores_gate(self):
-        lock = mpext.RWLock(slots=1)
+        lock = mpext.ReadMostlyRWLock(slots=1)
         registered, finish = threading.Event(), threading.Event()
 
         def reader():
@@ -136,7 +136,7 @@ class RWLockTests(unittest.TestCase):
 
     def test_interrupted_writer_wakes_sleeping_reader(self):
         ctx = mp.get_context("spawn")
-        lock = mpext.RWLock(ctx=ctx)
+        lock = mpext.ReadMostlyRWLock(ctx=ctx)
         registered, interrupt = ctx.Event(), ctx.Event()
         writer = ctx.Process(
             target=interrupt_registered_writer, args=(lock, registered, interrupt)
@@ -158,7 +158,7 @@ class RWLockTests(unittest.TestCase):
 
     def test_writer_releases_all_waiting_readers(self):
         ctx = mp.get_context("spawn")
-        lock = mpext.RWLock(ctx=ctx)
+        lock = mpext.ReadMostlyRWLock(ctx=ctx)
         release = ctx.Event()
         readers = []
         writer_started, writer_entered, release_writer, resume = (ctx.Event() for _ in range(4))
@@ -199,7 +199,7 @@ class RWLockTests(unittest.TestCase):
             with self.subTest(method=method), ExitStack() as cleanup:
                 ctx = mp.get_context(method)
                 # Force different processes to share the same counted slot.
-                lock = mpext.RWLock(ctx=ctx, slots=1)
+                lock = mpext.ReadMostlyRWLock(ctx=ctx, slots=1)
                 processes = []
 
                 def start(write):
@@ -241,7 +241,7 @@ class RWLockTests(unittest.TestCase):
     def test_exception_releases_lock(self):
         ctx = mp.get_context("spawn")
         done = ctx.Event()
-        lock = mpext.RWLock(ctx=ctx)
+        lock = mpext.ReadMostlyRWLock(ctx=ctx)
         p = ctx.Process(target=check_after_exception, args=(lock, done))
         p.start()
         self.addCleanup(stop_process, p)

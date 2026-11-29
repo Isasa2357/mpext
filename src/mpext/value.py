@@ -3,7 +3,7 @@ import multiprocessing as mp
 import operator
 from uuid import uuid4
 
-from .lock import RWLock
+from .lock import ReadMostlyRWLock
 
 
 class _SharedValue:
@@ -11,7 +11,7 @@ class _SharedValue:
         if ctx is None:
             ctx = mp.get_context()
         self._storage = ctx.RawValue(self._ctype, value)
-        self._lock = RWLock(ctx=ctx)
+        self._lock = ReadMostlyRWLock(ctx=ctx)
 
     @property
     def value(self):

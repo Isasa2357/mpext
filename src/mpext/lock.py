@@ -6,7 +6,7 @@ from operator import index
 from . import _slot_atomic as atomic
 
 
-class RWLock:
+class ReadMostlyRWLock:
     """Writer-preferring process-shared lock with counted native reader slots."""
 
     def __init__(self, *, ctx=None, slots=16):

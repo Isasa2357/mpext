@@ -1,4 +1,4 @@
-from .lock import RWLock
+from .lock import ReadMostlyRWLock
 from .value import BoolValue, FloatValue, IntValue
 
-__all__ = ["RWLock", "IntValue", "FloatValue", "BoolValue"]
+__all__ = ["ReadMostlyRWLock", "IntValue", "FloatValue", "BoolValue"]

@@ -8,14 +8,15 @@ Python development headers. The build and spawn tests were verified on
 Windows x64 with CPython 3.14 and MSVC. POSIX builds require GCC or Clang
 with lock-free, address-independent 32-bit hardware atomics and have not been tested.
 
-## RWLock
+## ReadMostlyRWLock
 
+This lock is optimized for frequent reads and occasional writes.
 Readers can run concurrently. Once a writer is waiting, new readers wait
 until active readers finish and all queued writers have had a chance to write.
 Each writer has exclusive access.
 
 This native implementation distributes reader announcements across
-`RWLock(ctx=ctx, slots=16)` counters. Each process selects a slot by atomic
+`ReadMostlyRWLock(ctx=ctx, slots=16)` counters. Each process selects a slot by atomic
 round-robin on its first read of a binding. Slots are 64 bytes apart.
 Threads within a process and additional processes can safely share a counted slot.
 A reader checks the writer gate, increments its slot and rechecks the gate.
@@ -46,7 +47,7 @@ def increment(lock, counter):
 
 if __name__ == "__main__":
     ctx = mp.get_context("spawn")
-    lock = mpext.RWLock(ctx=ctx)
+    lock = mpext.ReadMostlyRWLock(ctx=ctx)
     counter = ctx.RawValue("q", 0)
     worker = ctx.Process(target=increment, args=(lock, counter))
     worker.start()
@@ -63,7 +64,7 @@ continuous stream of writers can delay readers indefinitely.
 
 `IntValue` stores a signed 64-bit integer, `FloatValue` stores a
 double-precision float, and `BoolValue` stores a boolean. Initial values
-default to zero or false. Each instance owns an `RWLock`. Create it in
+default to zero or false. Each instance owns a `ReadMostlyRWLock`. Create it in
 the parent using the workers' multiprocessing context and pass it to
 workers at startup.
 

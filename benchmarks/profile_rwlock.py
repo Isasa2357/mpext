@@ -98,7 +98,7 @@ def profile(n, k, repeats):
     print(f"total operations={n}, shared workers={k}, repeats={repeats}", flush=True)
     for label, run, operand, expected in (
         ("mp.Value +=", mp_add, 1, n),
-        ("RWLock + raw value", raw_update, 1, n),
+        ("ReadMostlyRWLock + raw value", raw_update, 1, n),
         ("IntValue +=", add, 1, n),
         ("IntValue read only", read_value, 0, 0),
     ):
