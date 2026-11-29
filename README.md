@@ -85,9 +85,12 @@ Run the tests with `python -m unittest discover -s tests -v` after installation.
 ## Arithmetic benchmark
 
 After installation, run `python benchmarks/value_arithmetic.py -n 50001 -k 4 --repeats 5`.
-Each row compares a loop on a local Python number with the same total number
-of updates to one shared instance, split evenly across the workers (one extra
-update per worker for the remainder).
+Each row compares a local Python number, an mpext shared value, and a
+`multiprocessing.Value` with its default recursive lock. Both shared cases
+split the same total number of updates to one instance evenly across the
+workers (one extra update per worker for the remainder). The two shared
+cases alternate order between trials. Every `multiprocessing.Value` update
+holds `with value.get_lock()` around the read, arithmetic, and write.
 
 Timings are median wall-clock milliseconds. The shared interval starts with
 the first worker entering its loop after a startup barrier and ends when the
@@ -95,3 +98,5 @@ last worker finishes its loop. Each trial checks the final value. Addition
 and subtraction use one. Multiplication and division use minus one to keep
 the magnitude bounded. Python true division changes a local integer to a
 float on the first iteration. `IntValue` division keeps its integer storage.
+The integer `multiprocessing.Value("q")` division case uses `divmod` and
+stores the exact integer quotient, as direct `/=` produces a float.

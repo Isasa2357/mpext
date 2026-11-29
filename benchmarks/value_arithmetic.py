@@ -32,6 +32,40 @@ def divide(value, operand, count):
     return value
 
 
+def mp_add(value, operand, count):
+    for _ in range(count):
+        with value.get_lock():
+            value.value += operand
+
+
+def mp_subtract(value, operand, count):
+    for _ in range(count):
+        with value.get_lock():
+            value.value -= operand
+
+
+def mp_multiply(value, operand, count):
+    for _ in range(count):
+        with value.get_lock():
+            value.value *= operand
+
+
+def mp_divide(value, operand, count):
+    for _ in range(count):
+        with value.get_lock():
+            value.value /= operand
+
+
+def mp_divide_integer(value, operand, count):
+    # True division returns a float that a signed integer Value cannot store.
+    for _ in range(count):
+        with value.get_lock():
+            quotient, remainder = divmod(value.value, operand)
+            if remainder:
+                raise ValueError("expected an exact integer quotient")
+            value.value = quotient
+
+
 def worker(run, shared, operand, count, barrier, index, starts, ends):
     barrier.wait(timeout=60)
     start = perf_counter_ns()
@@ -41,8 +75,7 @@ def worker(run, shared, operand, count, barrier, index, starts, ends):
     ends[index] = end
 
 
-def time_shared(ctx, cls, initial, run, operand, counts):
-    shared = cls(initial, ctx=ctx)
+def time_shared(ctx, shared, run, operand, counts):
     k = len(counts)
     barrier = ctx.Barrier(k)
     starts, ends = ctx.RawArray("q", k), ctx.RawArray("q", k)
@@ -71,29 +104,40 @@ def benchmark(n, k, repeats):
     size, extra = divmod(n, k)
     counts = [size + (index < extra) for index in range(k)]
     print(f"total operations={n}, shared workers={k}, repeats={repeats}, start=spawn")
-    print("type       op   local_ms   shared_ms   shared/local", flush=True)
-    for number, cls in ((int, mpext.IntValue), (float, mpext.FloatValue)):
+    print("type       op   local_ms    mpext_ms       mp_ms   mpext/local   mpext/mp", flush=True)
+    for number, cls, typecode in ((int, mpext.IntValue, "q"), (float, mpext.FloatValue, "d")):
         initial = number(1024)
         signed = -initial if n % 2 else initial
-        for symbol, run, operand, expected in (
-            ("+=", add, 1, initial + n),
-            ("-=", subtract, 1, initial - n),
-            ("*=", multiply, -1, signed),
-            ("/=", divide, -1, signed),
+        for symbol, run, mp_run, operand, expected in (
+            ("+=", add, mp_add, 1, initial + n),
+            ("-=", subtract, mp_subtract, 1, initial - n),
+            ("*=", multiply, mp_multiply, -1, signed),
+            ("/=", divide, mp_divide_integer if number is int else mp_divide, -1, signed),
         ):
             operand = number(operand)
-            local_times, shared_times = [], []
-            for _ in range(repeats):
+            local_times, shared_times, mp_times = [], [], []
+            for trial in range(repeats):
                 start = perf_counter_ns()
                 local = run(initial, operand, n)
                 local_times.append(perf_counter_ns() - start)
-                elapsed, shared = time_shared(ctx, cls, initial, run, operand, counts)
-                if local != expected or shared != expected:
-                    raise AssertionError(f"expected {expected}, got {local=} and {shared=}")
-                shared_times.append(elapsed)
+                if local != expected:
+                    raise AssertionError(f"expected {expected}, got {local=}")
+                cases = [
+                    (cls(initial, ctx=ctx), run, shared_times),
+                    (ctx.Value(typecode, initial), mp_run, mp_times),
+                ]
+                if trial % 2:
+                    cases.reverse()
+                for shared, kernel, times in cases:
+                    elapsed, actual = time_shared(ctx, shared, kernel, operand, counts)
+                    if actual != expected:
+                        raise AssertionError(f"{kernel.__name__}: expected {expected}, got {actual}")
+                    times.append(elapsed)
             local_ns, shared_ns = median(local_times), median(shared_times)
+            mp_ns = median(mp_times)
             print(f"{cls.__name__:<10} {symbol} {local_ns / 1e6:10.3f}"
-                  f" {shared_ns / 1e6:11.3f} {shared_ns / local_ns:14.1f}", flush=True)
+                  f" {shared_ns / 1e6:11.3f} {mp_ns / 1e6:11.3f}"
+                  f" {shared_ns / local_ns:13.1f} {shared_ns / mp_ns:10.2f}", flush=True)
 
 
 if __name__ == "__main__":
