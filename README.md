@@ -54,6 +54,25 @@ current = counter.value
 new_count = counter.update(lambda n: n + 1)
 ```
 
+`IntValue` and `FloatValue` support `+`, `-`, `*`, and `/` with each other
+and with Python `int` and `float` on either side. These operations return
+a Python number. Use `+=`, `-=`, `*=`, or `/=` to update a shared instance
+in place. The target holds its write lock throughout the update. A distinct
+shared operand holds a read lock during the same operation.
+
+```python
+count = mpext.IntValue(6, ctx=ctx)
+step = mpext.FloatValue(0.5, ctx=ctx)
+ratio = count / 4      # 1.5 (float)
+step *= count          # step.value is 3.0
+count += step          # count.value is 9
+```
+
+An in-place operation on an `IntValue` must produce an integral result
+within the signed 64-bit range. A fractional result raises `ValueError`,
+and an out-of-range integer raises `OverflowError`. A failed operation
+leaves the shared value unchanged.
+
 Reading `.value` acquires a shared lock. Assignment acquires an exclusive
 lock. An expression such as `counter.value += 1` releases the read lock
 before acquiring the write lock. Use `update(function)` for an atomic

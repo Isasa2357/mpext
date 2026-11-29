@@ -1,5 +1,8 @@
 import ctypes
 import multiprocessing as mp
+import operator
+from contextlib import ExitStack
+from uuid import uuid4
 
 from .lock import RWLock
 
@@ -32,13 +35,103 @@ class _SharedValue:
             return self._storage.value
 
 
-class IntValue(_SharedValue):
+class _NumericValue(_SharedValue):
+    def __init__(self, value=0, *, ctx=None):
+        super().__init__(value, ctx=ctx)
+        # Unlike id(), this ordering key stays the same in spawned workers.
+        self._lock_order = uuid4().int
+
+    def _calculate(self, other, operation, *, reverse=False, inplace=False):
+        if not isinstance(other, (_NumericValue, int, float)):
+            return NotImplemented
+
+        own_lock = self._lock.write_lock if inplace else self._lock.read_lock
+        with ExitStack() as locks:
+            if isinstance(other, _NumericValue):
+                # Acquire a shared operand only once for expressions like x += x.
+                if other._lock_order < self._lock_order:
+                    locks.enter_context(other._lock.read_lock())
+                locks.enter_context(own_lock())
+                if other._lock_order > self._lock_order:
+                    locks.enter_context(other._lock.read_lock())
+                other = other._storage.value
+            else:
+                locks.enter_context(own_lock())
+
+            current = self._storage.value
+            result = operation(other, current) if reverse else operation(current, other)
+            if inplace:
+                self._store_result(result)
+                return self
+            return result
+
+    def _store_result(self, result):
+        self._storage.value = result
+
+    def __add__(self, other):
+        return self._calculate(other, operator.add)
+
+    __radd__ = __add__
+
+    def __iadd__(self, other):
+        return self._calculate(other, operator.add, inplace=True)
+
+    def __sub__(self, other):
+        return self._calculate(other, operator.sub)
+
+    def __rsub__(self, other):
+        return self._calculate(other, operator.sub, reverse=True)
+
+    def __isub__(self, other):
+        return self._calculate(other, operator.sub, inplace=True)
+
+    def __mul__(self, other):
+        return self._calculate(other, operator.mul)
+
+    __rmul__ = __mul__
+
+    def __imul__(self, other):
+        return self._calculate(other, operator.mul, inplace=True)
+
+    def __truediv__(self, other):
+        return self._calculate(other, operator.truediv)
+
+    def __rtruediv__(self, other):
+        return self._calculate(other, operator.truediv, reverse=True)
+
+    def __itruediv__(self, other):
+        return self._calculate(other, operator.truediv, inplace=True)
+
+
+class IntValue(_NumericValue):
     """Shared signed 64-bit integer."""
 
     _ctype = ctypes.c_int64
 
+    def __itruediv__(self, other):
+        return self._calculate(other, self._quotient, inplace=True)
 
-class FloatValue(_SharedValue):
+    @staticmethod
+    def _quotient(left, right):
+        if isinstance(right, int):
+            # Avoid rounding a 64-bit integer through a Python float.
+            quotient, remainder = divmod(left, right)
+            if remainder:
+                raise ValueError("IntValue requires an integer result")
+            return quotient
+        return left / right
+
+    def _store_result(self, result):
+        if isinstance(result, float):
+            if not result.is_integer():
+                raise ValueError("IntValue requires an integer result")
+            result = int(result)
+        if not -(2**63) <= result < 2**63:
+            raise OverflowError("result exceeds the signed 64-bit range")
+        self._storage.value = result
+
+
+class FloatValue(_NumericValue):
     """Shared double-precision floating-point value."""
 
     _ctype = ctypes.c_double
