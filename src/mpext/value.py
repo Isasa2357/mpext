@@ -1,7 +1,6 @@
 import ctypes
 import multiprocessing as mp
 import operator
-from contextlib import ExitStack
 from uuid import uuid4
 
 from .lock import RWLock
@@ -42,28 +41,32 @@ class _NumericValue(_SharedValue):
         self._lock_order = uuid4().int
 
     def _calculate(self, other, operation, *, reverse=False, inplace=False):
-        if not isinstance(other, (_NumericValue, int, float)):
-            return NotImplemented
-
         own_lock = self._lock.write_lock if inplace else self._lock.read_lock
-        with ExitStack() as locks:
-            if isinstance(other, _NumericValue):
-                # Acquire a shared operand only once for expressions like x += x.
-                if other._lock_order < self._lock_order:
-                    locks.enter_context(other._lock.read_lock())
-                locks.enter_context(own_lock())
-                if other._lock_order > self._lock_order:
-                    locks.enter_context(other._lock.read_lock())
-                other = other._storage.value
-            else:
-                locks.enter_context(own_lock())
+        if not isinstance(other, _NumericValue):
+            if not isinstance(other, (int, float)):
+                return NotImplemented
+            with own_lock():
+                return self._calculate_locked(other, operation, reverse, inplace)
 
-            current = self._storage.value
-            result = operation(other, current) if reverse else operation(current, other)
-            if inplace:
-                self._store_result(result)
-                return self
-            return result
+        # Aliases of the same shared value use one non-reentrant lock.
+        if self._lock_order == other._lock_order:
+            with own_lock():
+                return self._calculate_locked(other._storage.value, operation, reverse, inplace)
+
+        first, second = own_lock, other._lock.read_lock
+        if other._lock_order < self._lock_order:
+            first, second = second, first
+        with first():
+            with second():
+                return self._calculate_locked(other._storage.value, operation, reverse, inplace)
+
+    def _calculate_locked(self, other, operation, reverse, inplace):
+        current = self._storage.value
+        result = operation(other, current) if reverse else operation(current, other)
+        if inplace:
+            self._store_result(result)
+            return self
+        return result
 
     def _store_result(self, result):
         self._storage.value = result
