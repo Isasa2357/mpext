@@ -1,79 +1,87 @@
+import ctypes
 import multiprocessing as mp
 from contextlib import contextmanager
+from operator import index
 
-
-def _has_permit(semaphore):
-    # Semaphore.get_value() is unavailable on some multiprocessing platforms.
-    if not semaphore.acquire(False):
-        return False
-    semaphore.release()
-    return True
+from . import _slot_atomic as atomic
 
 
 class RWLock:
-    """Non-reentrant, writer-preferring interprocess read/write lock.
+    """Writer-preferring process-shared lock with counted native reader slots."""
 
-    Pass the same instance to each process at startup. Create it with the
-    multiprocessing context used to start those processes. Waiting writers
-    can delay readers indefinitely. Writers have no FIFO ordering guarantee.
-    """
-
-    def __init__(self, *, ctx=None):
+    def __init__(self, *, ctx=None, slots=16):
         if ctx is None:
             ctx = mp.get_context()
-        # Readers use the monitor only on entry and exit. A writer holds it
-        # for its whole critical section after all active readers have left.
+        self._slots = index(slots)
+        if not 1 <= self._slots <= 2**31 - 1:
+            raise ValueError("slots must be a positive 32-bit integer")
+        self._storage = ctx.RawArray(ctypes.c_uint32, 16 * (1 + self._slots))
+        self._native = atomic.bind(self._storage, self._slots)
         self._changed = ctx.Condition(ctx.Lock())
-        self._readers = ctx.RawValue("q", 0)
+        self._drained = ctx.Condition(ctx.Lock())
         self._waiting_readers = ctx.RawValue("q", 0)
-        self._draining_writers = ctx.RawValue("q", 0)
-        self._writers = ctx.Semaphore(0)  # one permit per waiting or active writer
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        del state["_native"]
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._native = atomic.bind(self._storage, self._slots)
+
+    def _notify_drain(self):
+        # A writer can own _changed while draining, so this wait queue has
+        # its own mutex. The writer rechecks the slot under this mutex.
+        with self._drained:
+            self._drained.notify()
 
     @contextmanager
     def read_lock(self):
-        """Admit a reader when no writer is active or waiting."""
-        with self._changed:
-            while _has_permit(self._writers):
-                self._waiting_readers.value += 1
-                try:
-                    self._changed.wait()
-                finally:
-                    self._waiting_readers.value -= 1
-            self._readers.value += 1
+        """Register in a counted slot and recheck the writer gate before entry."""
+        state = self._native
+        admitted = atomic.try_read(state)
+        if admitted != 1:
+            if admitted < 0:
+                self._notify_drain()
+            with self._changed:
+                while atomic.has_writer(state):
+                    self._waiting_readers.value += 1
+                    try:
+                        self._changed.wait()
+                    finally:
+                        self._waiting_readers.value -= 1
+                # A newly registered writer must acquire _changed before scanning.
+                atomic.enter_under_monitor(state)
         try:
             yield
         finally:
-            with self._changed:
-                self._readers.value -= 1
-                if not self._readers.value and self._draining_writers.value:
-                    self._changed.notify_all()
+            if atomic.end_read(state):
+                self._notify_drain()
 
     def _unregister_writer(self):
-        # Called with the monitor held. New writers can still register.
-        self._writers.acquire()
-        if self._waiting_readers.value and not _has_permit(self._writers):
+        if atomic.unregister_writer(self._native) and self._waiting_readers.value:
             self._changed.notify_all()
 
     @contextmanager
     def write_lock(self):
-        """Block new readers and wait for exclusive access."""
-        # Publish intent even if another writer already holds the monitor.
-        # All permit probes and removals are serialized by that monitor.
-        self._writers.release()
+        """Close the gate before queueing, then drain announced readers."""
+        state = self._native
+        atomic.register_writer(state)
         try:
             self._changed.acquire()
         except BaseException:
-            # An interrupted acquisition can leave readers asleep on our permit.
             with self._changed:
                 self._unregister_writer()
             raise
         try:
-            while self._readers.value:
-                self._draining_writers.value += 1
+            while atomic.arm_drain(state):
                 try:
-                    self._changed.wait()
+                    with self._drained:
+                        while atomic.still_draining(state):
+                            self._drained.wait()
                 finally:
-                    self._draining_writers.value -= 1
+                    atomic.disarm(state)
             yield
         finally:
             try:

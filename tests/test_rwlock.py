@@ -1,4 +1,5 @@
 import multiprocessing as mp
+import threading
 import time
 import unittest
 from contextlib import ExitStack
@@ -6,16 +7,18 @@ from contextlib import ExitStack
 import mpext
 
 
-def hold(lock, write, started, entered, release):
+def hold(lock, write, started, entered, release, resume=None):
     if write:
-        # Report registration before blocking on a monitor held by another writer.
-        register = lock._writers.release
+        # Registration precedes every writer's monitor acquisition.
+        acquire = lock._changed.acquire
 
-        def register_and_signal():
-            register()
+        def signal_then_acquire():
             started.set()
+            if resume is not None and not resume.wait(10):
+                raise TimeoutError("parent did not resume writer")
+            return acquire()
 
-        lock._writers.release = register_and_signal
+        lock._changed.acquire = signal_then_acquire
     else:
         started.set()
     with (lock.write_lock() if write else lock.read_lock()):
@@ -69,6 +72,68 @@ def wait_for_sleeping_readers(lock, count):
 
 
 class RWLockTests(unittest.TestCase):
+    def test_slot_collision_between_threads(self):
+        lock = mpext.RWLock(slots=1)
+        reading, finish, registered, writing = (threading.Event() for _ in range(4))
+
+        def second_reader():
+            with lock.read_lock():
+                reading.set()
+                finish.wait(10)
+
+        def writer():
+            acquire = lock._changed.acquire
+
+            def announce():
+                registered.set()
+                return acquire()
+
+            lock._changed.acquire = announce
+            with lock.write_lock():
+                writing.set()
+
+        reader_thread = threading.Thread(target=second_reader, daemon=True)
+        writer_thread = threading.Thread(target=writer, daemon=True)
+        try:
+            with lock.read_lock():
+                reader_thread.start()
+                self.assertTrue(reading.wait(5))
+                writer_thread.start()
+                self.assertTrue(registered.wait(5))
+            self.assertFalse(writing.wait(0.1))
+        finally:
+            finish.set()
+        self.assertTrue(writing.wait(5))
+        reader_thread.join(5)
+        writer_thread.join(5)
+
+    def test_interrupted_slot_drain_restores_gate(self):
+        lock = mpext.RWLock(slots=1)
+        registered, finish = threading.Event(), threading.Event()
+
+        def reader():
+            with lock.read_lock():
+                registered.set()
+                finish.wait(10)
+
+        def interrupted_wait():
+            raise KeyboardInterrupt
+
+        thread = threading.Thread(target=reader, daemon=True)
+        thread.start()
+        try:
+            self.assertTrue(registered.wait(5))
+            lock._drained.wait = interrupted_wait
+            with self.assertRaises(KeyboardInterrupt), lock.write_lock():
+                self.fail("writer entered early")
+            with lock.read_lock():
+                pass
+        finally:
+            finish.set()
+            thread.join(5)
+        with lock.write_lock():
+            pass
+
     def test_interrupted_writer_wakes_sleeping_reader(self):
         ctx = mp.get_context("spawn")
         lock = mpext.RWLock(ctx=ctx)
@@ -96,10 +161,10 @@ class RWLockTests(unittest.TestCase):
         lock = mpext.RWLock(ctx=ctx)
         release = ctx.Event()
         readers = []
-        writer_started, writer_entered, release_writer = (ctx.Event() for _ in range(3))
+        writer_started, writer_entered, release_writer, resume = (ctx.Event() for _ in range(4))
         with lock.read_lock():
             writer = ctx.Process(
-                target=hold, args=(lock, True, writer_started, writer_entered, release_writer)
+                target=hold, args=(lock, True, writer_started, writer_entered, release_writer, resume)
             )
             writer.start()
             self.addCleanup(stop_process, writer)
@@ -112,6 +177,7 @@ class RWLockTests(unittest.TestCase):
                 readers.append((process, entered))
                 self.assertTrue(started.wait(5))
             wait_for_sleeping_readers(lock, len(readers))
+            resume.set()
         self.assertTrue(writer_entered.wait(5))
         self.assertFalse(any(entered.is_set() for _, entered in readers))
         release_writer.set()
@@ -132,7 +198,8 @@ class RWLockTests(unittest.TestCase):
                 continue
             with self.subTest(method=method), ExitStack() as cleanup:
                 ctx = mp.get_context(method)
-                lock = mpext.RWLock(ctx=ctx)
+                # Force different processes to share the same counted slot.
+                lock = mpext.RWLock(ctx=ctx, slots=1)
                 processes = []
 
                 def start(write):
