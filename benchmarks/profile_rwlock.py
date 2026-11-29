@@ -28,10 +28,16 @@ class TimedLock:
         return result
 
     def __enter__(self):
-        return self.measure("enter", self.lock.__enter__)
+        return self.measure("acquire", self.lock.__enter__)
 
     def __exit__(self, *args):
-        return self.measure("exit", self.lock.__exit__, *args)
+        return self.measure("release", self.lock.__exit__, *args)
+
+    def acquire(self, *args):
+        return self.measure("acquire", self.lock.acquire, *args)
+
+    def release(self):
+        return self.measure("release", self.lock.release)
 
     def notify_all(self):
         return self.measure("notify_all", self.lock.notify_all)
@@ -40,17 +46,20 @@ class TimedLock:
         return self.measure("wait", self.lock.wait)
 
 
-PHASES = ("state.enter", "state.exit", "state.wait", "state.notify_all",
-          "resource.enter", "resource.exit", "worker_total")
+PHASES = ("state.acquire", "state.release", "state.wait", "state.notify_all",
+          "resource.acquire", "resource.release", "writer_permits.release",
+          "writer_permits.acquire", "worker_total")
 
 
 def instrumented_add(value, operand, count, totals):
     stats = {name: [0, 0] for name in PHASES}
     lock = value._lock
     lock._changed = TimedLock(lock._changed, "state", stats)
-    # The original Condition-only implementation has no resource lock.
+    # Some revisions use a separate resource lock for writers.
     if hasattr(lock, "_resource"):
         lock._resource = TimedLock(lock._resource, "resource", stats)
+    if hasattr(getattr(lock, "_writers", None), "acquire"):
+        lock._writers = TimedLock(lock._writers, "writer_permits", stats)
     start = perf_counter_ns()
     add(value, operand, count)
     stats["worker_total"] = [count, perf_counter_ns() - start]

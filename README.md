@@ -108,3 +108,8 @@ The write profile then times individual calls during one additional run.
 Its microseconds per update sum elapsed time across workers, including time
 blocked, divided by the total update count. Worker waits can overlap, and
 instrumentation adds overhead.
+
+In the write-only workload, each writer registers one semaphore permit
+before acquiring the state mutex. It keeps the mutex through the update
+and removes its permit before unlocking. A reader checks for registered
+writers while holding that same mutex.
