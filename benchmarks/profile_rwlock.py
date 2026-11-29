@@ -2,9 +2,11 @@
 
 import argparse
 import multiprocessing as mp
+from contextlib import ExitStack
 from functools import partial
 from statistics import median
 from time import perf_counter_ns
+from unittest.mock import patch
 
 import mpext
 from value_arithmetic import add, mp_add, time_shared
@@ -48,7 +50,8 @@ class TimedLock:
 
 PHASES = ("state.acquire", "state.release", "state.wait", "state.notify_all",
           "resource.acquire", "resource.release", "writer_permits.release",
-          "writer_permits.acquire", "worker_total")
+          "writer_permits.acquire", "native.register_writer",
+          "native.arm_drain", "native.unregister_writer", "worker_total")
 
 
 def instrumented_add(value, operand, count, totals):
@@ -60,9 +63,16 @@ def instrumented_add(value, operand, count, totals):
         lock._resource = TimedLock(lock._resource, "resource", stats)
     if hasattr(getattr(lock, "_writers", None), "acquire"):
         lock._writers = TimedLock(lock._writers, "writer_permits", stats)
-    start = perf_counter_ns()
-    add(value, operand, count)
-    stats["worker_total"] = [count, perf_counter_ns() - start]
+    with ExitStack() as instrumentation:
+        native = getattr(mpext.lock, "atomic", None)
+        if native is not None:
+            timer = TimedLock(native, "native", stats)
+            for name in ("register_writer", "arm_drain", "unregister_writer"):
+                wrapper = partial(timer.measure, name, getattr(native, name))
+                instrumentation.enter_context(patch.object(native, name, wrapper))
+        start = perf_counter_ns()
+        add(value, operand, count)
+        stats["worker_total"] = [count, perf_counter_ns() - start]
     with totals.get_lock():
         for i, name in enumerate(PHASES):
             calls, elapsed = stats[name]

@@ -2,13 +2,33 @@
 
 Process synchronization tools for Python's multiprocessing module.
 
-Install from this checkout with `python -m pip install -e .`.
+Install from this checkout with `python -m pip install -e .`. This experimental
+branch builds a CPython extension and requires a C++20 compiler and the
+Python development headers. The build and spawn tests were verified on
+Windows x64 with CPython 3.14 and MSVC. POSIX builds require GCC or Clang
+with lock-free, address-independent 32-bit hardware atomics and have not been tested.
 
 ## RWLock
 
 Readers can run concurrently. Once a writer is waiting, new readers wait
 until active readers finish and all queued writers have had a chance to write.
 Each writer has exclusive access.
+
+This native implementation distributes reader announcements across
+`RWLock(ctx=ctx, slots=16)` counters. Each process selects a slot by atomic
+round-robin on its first read of a binding. Slots are 64 bytes apart.
+Threads within a process and additional processes can safely share a counted slot.
+A reader checks the writer gate, increments its slot and rechecks the gate.
+If a writer arrived it rolls back that speculative increment and joins the
+waiting readers. Writers register before acquiring the writer mutex and
+scan the slots under that mutex. A writer parks on a separate process-shared
+condition while a live slot drains. Read release only signals that condition
+when the final occupant leaves the slot a writer is waiting for.
+The native code uses sequentially consistent C++20 atomic operations on the
+shared mapping. The default reserves 1,088 bytes of shared slot storage per
+lock plus two multiprocessing conditions. Larger slot counts reduce collisions
+but increase the scan length for each write. Distributed reader indicators
+are discussed by Dice and Kogan. [USENIX ATC 2019](https://www.usenix.org/system/files/atc19-dice.pdf)
 
 Create the lock in the parent and pass it to workers at startup. Use the same
 multiprocessing context for the lock and the processes.
@@ -118,7 +138,8 @@ Its microseconds per update sum elapsed time across workers, including time
 blocked, divided by the total update count. Worker waits can overlap, and
 instrumentation adds overhead.
 
-In the write-only workload, each writer registers one semaphore permit
-before acquiring the state mutex. It keeps the mutex through the update
-and removes its permit before unlocking. A reader checks for registered
-writers while holding that same mutex.
+In the write-only workload, each writer increments the atomic writer count,
+acquires the state mutex, scans the reader slots and decrements the count
+before unlocking. The native profile rows time registration, the slot scan
+and deregistration. Time parked within a scan that encounters a live slot
+is outside the native scan call.
