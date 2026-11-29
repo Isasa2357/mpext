@@ -81,3 +81,17 @@ runs under the write lock, so accessing the same instance inside it can
 deadlock.
 
 Run the tests with `python -m unittest discover -s tests -v` after installation.
+
+## Arithmetic benchmark
+
+After installation, run `python benchmarks/value_arithmetic.py -n 50001 -k 4 --repeats 5`.
+Each row compares a loop on a local Python number with the same total number
+of updates to one shared instance, split evenly across the workers (one extra
+update per worker for the remainder).
+
+Timings are median wall-clock milliseconds. The shared interval starts with
+the first worker entering its loop after a startup barrier and ends when the
+last worker finishes its loop. Each trial checks the final value. Addition
+and subtraction use one. Multiplication and division use minus one to keep
+the magnitude bounded. Python true division changes a local integer to a
+float on the first iteration. `IntValue` division keeps its integer storage.
