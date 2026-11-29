@@ -33,12 +33,12 @@ def stop_process(process):
     process.join(5)
 
 
-def wait_for_writer(lock):
+def wait_for_writers(lock, count):
     # Wait for actual registration, independent of process scheduling.
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         with lock._changed:
-            if lock._waiting_writers.value:
+            if lock._writers.value >= count:
                 return
         time.sleep(0.005)
     else:
@@ -46,6 +46,36 @@ def wait_for_writer(lock):
 
 
 class RWLockTests(unittest.TestCase):
+    def test_writer_releases_all_waiting_readers(self):
+        ctx = mp.get_context("spawn")
+        lock = mpext.RWLock(ctx=ctx)
+        release = ctx.Event()
+        readers = []
+        with lock.write_lock():
+            for _ in range(3):
+                started, entered = ctx.Event(), ctx.Event()
+                process = ctx.Process(target=hold, args=(lock, False, started, entered, release))
+                process.start()
+                self.addCleanup(stop_process, process)
+                readers.append((process, entered))
+                self.assertTrue(started.wait(5))
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                with lock._changed:
+                    if lock._waiting_readers.value == len(readers):
+                        break
+                time.sleep(0.005)
+            else:
+                self.fail("readers did not all register")
+        try:
+            for _, entered in readers:
+                self.assertTrue(entered.wait(5))
+        finally:
+            release.set()
+        for process, _ in readers:
+            process.join(5)
+            self.assertEqual(process.exitcode, 0)
+
     def test_writer_preference(self):
         for method in ("spawn", "fork"):
             if method not in mp.get_all_start_methods():
@@ -69,7 +99,7 @@ class RWLockTests(unittest.TestCase):
                 self.assertTrue(first.wait(5))
                 self.assertTrue(second.wait(5))
                 writer, release_writer = start(True)
-                wait_for_writer(lock)
+                wait_for_writers(lock, 1)
 
                 late, release_late = start(False)
                 self.assertFalse(late.wait(0.1))
@@ -80,7 +110,7 @@ class RWLockTests(unittest.TestCase):
                 release_second.set()
                 self.assertTrue(writer.wait(5))
                 other_writer, release_other = start(True)
-                wait_for_writer(lock)
+                wait_for_writers(lock, 2)
                 self.assertFalse(other_writer.wait(0.1))
                 self.assertFalse(late.is_set())
                 release_writer.set()

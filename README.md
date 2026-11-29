@@ -100,3 +100,11 @@ the magnitude bounded. Python true division changes a local integer to a
 float on the first iteration. `IntValue` division keeps its integer storage.
 The integer `multiprocessing.Value("q")` division case uses `divmod` and
 stores the exact integer quotient, as direct `/=` produces a float.
+
+Run `python benchmarks/profile_rwlock.py -k 4` to compare the write paths
+and measure time inside the lock. Use `-k 1` for the uncontended case.
+The first table reports uninstrumented median wall time for 50,001 operations.
+The write profile then times individual calls during one additional run.
+Its microseconds per update sum elapsed time across workers, including time
+blocked, divided by the total update count. Worker waits can overlap, and
+instrumentation adds overhead.
