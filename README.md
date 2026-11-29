@@ -76,12 +76,14 @@ it to them at startup, just as for `ReadMostlyRWLock`.
 
 `IntValue` stores a signed 64-bit integer, `FloatValue` stores a
 double-precision float, and `BoolValue` stores a boolean. Initial values
-default to zero or false. Each instance owns a `ReadMostlyRWLock`. Create it in
-the parent using the workers' multiprocessing context and pass it to
-workers at startup.
+default to zero or false. Each value creates its own lock using the supplied
+multiprocessing context. The default is `ReadMostlyRWLock`. Pass
+`lock_type=mpext.WriteMostlyRWLock` for frequent updates, or select
+`lock_type=mpext.ReadMostlyRWLock` explicitly for frequent reads.
+Create the value in the parent and pass it to workers at startup.
 
 ```python
-counter = mpext.IntValue(0, ctx=ctx)
+counter = mpext.IntValue(0, ctx=ctx, lock_type=mpext.WriteMostlyRWLock)
 counter.value = 10
 current = counter.value
 new_count = counter.update(lambda n: n + 1)

@@ -27,6 +27,15 @@ def add_in_both_directions(start, left, right):
 
 
 class SharedValueTests(unittest.TestCase):
+    def test_lock_type_selection(self):
+        for cls in (mpext.IntValue, mpext.FloatValue, mpext.BoolValue):
+            with self.subTest(cls=cls):
+                self.assertIsInstance(cls()._lock, mpext.ReadMostlyRWLock)
+                for lock_type in (mpext.ReadMostlyRWLock, mpext.WriteMostlyRWLock):
+                    self.assertIsInstance(cls(lock_type=lock_type)._lock, lock_type)
+                with self.assertRaisesRegex(TypeError, "lock_type"):
+                    cls(lock_type="write")
+
     def test_arithmetic_in_both_directions(self):
         for left in (7, 7.5, mpext.IntValue(7), mpext.FloatValue(7.5)):
             for right in (2, 2.5, mpext.IntValue(2), mpext.FloatValue(2.5)):
@@ -75,7 +84,8 @@ class SharedValueTests(unittest.TestCase):
 
     def test_workers_lock_operands_in_both_directions(self):
         ctx = mp.get_context("spawn")
-        x, y = mpext.IntValue(ctx=ctx), mpext.FloatValue(ctx=ctx)
+        x = mpext.IntValue(ctx=ctx)
+        y = mpext.FloatValue(ctx=ctx, lock_type=mpext.WriteMostlyRWLock)
         start = ctx.Barrier(2)
         workers = []
         for left, right in ((x, y), (y, x)):
@@ -112,11 +122,16 @@ class SharedValueTests(unittest.TestCase):
         self.assertEqual(shared.update(lambda n: n + 1), 6)
 
     def test_spawn_workers_share_values_and_update_atomically(self):
+        for lock_type in (mpext.ReadMostlyRWLock, mpext.WriteMostlyRWLock):
+            with self.subTest(lock_type=lock_type):
+                self.check_spawn_updates(lock_type)
+
+    def check_spawn_updates(self, lock_type):
         ctx = mp.get_context("spawn")
         start = ctx.Event()
-        count = mpext.IntValue(10, ctx=ctx)
-        total = mpext.FloatValue(0.25, ctx=ctx)
-        ready = mpext.BoolValue(ctx=ctx)
+        count = mpext.IntValue(10, ctx=ctx, lock_type=lock_type)
+        total = mpext.FloatValue(0.25, ctx=ctx, lock_type=lock_type)
+        ready = mpext.BoolValue(ctx=ctx, lock_type=lock_type)
         workers = [
             ctx.Process(target=increment_values, args=(start, count, total, ready))
             for _ in range(3)

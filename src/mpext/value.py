@@ -3,15 +3,19 @@ import multiprocessing as mp
 import operator
 from uuid import uuid4
 
-from .lock import ReadMostlyRWLock
+from .lock import ReadMostlyRWLock, WriteMostlyRWLock
 
 
 class _SharedValue:
-    def __init__(self, value=0, *, ctx=None):
+    def __init__(self, value=0, *, ctx=None, lock_type=ReadMostlyRWLock):
+        if not isinstance(lock_type, type) or not issubclass(
+            lock_type, (ReadMostlyRWLock, WriteMostlyRWLock)
+        ):
+            raise TypeError("lock_type must be a ReadMostlyRWLock or WriteMostlyRWLock class")
         if ctx is None:
             ctx = mp.get_context()
         self._storage = ctx.RawValue(self._ctype, value)
-        self._lock = ReadMostlyRWLock(ctx=ctx)
+        self._lock = lock_type(ctx=ctx)
 
     @property
     def value(self):
@@ -35,8 +39,8 @@ class _SharedValue:
 
 
 class _NumericValue(_SharedValue):
-    def __init__(self, value=0, *, ctx=None):
-        super().__init__(value, ctx=ctx)
+    def __init__(self, value=0, *, ctx=None, lock_type=ReadMostlyRWLock):
+        super().__init__(value, ctx=ctx, lock_type=lock_type)
         # Unlike id(), this ordering key stays the same in spawned workers.
         self._lock_order = uuid4().int
 
